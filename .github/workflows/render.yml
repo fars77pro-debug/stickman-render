@@ -89,7 +89,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out
-          ARGS=(--gl=angle --concurrency="${CONC:-4}")
+          ARGS=(--gl=swangle --concurrency="${CONC:-4}")
           if [ -n "${FRAMES:-}" ]; then ARGS+=(--frames="${FRAMES}"); fi
           if [ "${COMP}" = "Fregona" ] && [ -z "${FRAMES:-}" ] && [ "${NORM}" = "si" ]; then
             npx remotion render src/index.ts "${COMP}" out/_sin_volumen.mp4 "${ARGS[@]}"
