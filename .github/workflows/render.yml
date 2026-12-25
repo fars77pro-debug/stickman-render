@@ -1,0 +1,108 @@
+name: Render stickman
+
+# Render manual (workflow_dispatch). No hace commit ni push de nada:
+# solo renderiza y sube el vídeo como artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      composition:
+        description: "Composición (Fregona = el short completo, Personajes = ficha de personajes)"
+        type: choice
+        options: [Fregona, Personajes]
+        default: Fregona
+      frames:
+        description: "Rango de fotogramas, p. ej. 0-499 (vacío = todo). Para repartir el render en varios jobs."
+        required: false
+        default: ""
+      concurrency:
+        description: "Fotogramas en paralelo"
+        required: false
+        default: "4"
+      normalizar:
+        description: "Dejar el sonido a -16 LUFS al final (solo tiene sentido en un render completo)"
+        type: choice
+        options: ["si", "no"]
+        default: "si"
+      palabras:
+        description: "Opcional: palabras con tiempos, una por línea con formato  palabra<TAB>inicio<TAB>fin  (sustituye src/palabras.ts solo en esta ejecución, no se guarda)"
+        required: false
+        default: ""
+      artifact_name:
+        description: "Nombre del artifact"
+        required: false
+        default: "render"
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Instalar dependencias
+        run: npm install --no-audit --no-fund
+
+      - name: Sustituir palabras (opcional, solo en esta ejecución)
+        if: ${{ inputs.palabras != '' }}
+        env:
+          PALABRAS: ${{ inputs.palabras }}
+        run: |
+          node --input-type=module - <<'JS'
+          import fs from "node:fs";
+          const lineas = process.env.PALABRAS.split("\n").map((s) => s.trim()).filter(Boolean);
+          if (lineas.length === 0) { console.error("Sin palabras."); process.exit(1); }
+          const filas = lineas.map((l) => {
+            const p = l.split(/\t|\s*,\s*/).map((s) => s.trim());
+            if (p.length < 3 || Number.isNaN(Number(p[1])) || Number.isNaN(Number(p[2]))) {
+              console.error("Línea inválida: " + l); process.exit(1);
+            }
+            const w = p[0].replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+            return `["${w}", ${Number(p[1])}, ${Number(p[2])}]`;
+          });
+          fs.writeFileSync(
+            "src/palabras.ts",
+            "// Generado por el workflow (entrada palabras). No se guarda en el repo.\n" +
+              "export const PALABRAS: [string, number, number][] = [" + filas.join(", ") + "];\n",
+          );
+          console.log("src/palabras.ts reescrito con " + filas.length + " palabras");
+          JS
+
+      - name: Comprobar tipos
+        run: npx tsc --noEmit
+
+      - name: Render
+        shell: bash
+        env:
+          COMP: ${{ inputs.composition }}
+          FRAMES: ${{ inputs.frames }}
+          CONC: ${{ inputs.concurrency }}
+          NORM: ${{ inputs.normalizar }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          ARGS=(--gl=angle --concurrency="${CONC:-4}")
+          if [ -n "${FRAMES:-}" ]; then ARGS+=(--frames="${FRAMES}"); fi
+          if [ "${COMP}" = "Fregona" ] && [ -z "${FRAMES:-}" ] && [ "${NORM}" = "si" ]; then
+            npx remotion render src/index.ts "${COMP}" out/_sin_volumen.mp4 "${ARGS[@]}"
+            node tools/volumen.mjs out/_sin_volumen.mp4 "out/${COMP}.mp4"
+          else
+            npx remotion render src/index.ts "${COMP}" "out/${COMP}.mp4" "${ARGS[@]}"
+          fi
+          ls -la out
+
+      - name: Subir artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: out/*.mp4
+          if-no-files-found: error
+          retention-days: 7
